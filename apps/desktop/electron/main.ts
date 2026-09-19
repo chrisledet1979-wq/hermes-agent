@@ -40,6 +40,7 @@ import {
   withRetry
 } from './api-transport'
 import { appIconCandidates, resolveAppIcon } from './app-icon'
+import { registerAvatarIpc } from './avatar-ipc'
 import {
   stopBackendChild as stopBackendChildImpl,
   stopBackendTreesForUpdate,
@@ -2979,6 +2980,54 @@ function resolveGitBinary() {
   _gitBinaryCache = candidates.find(fileExists) || findOnPath('git') || 'git'
 
   return _gitBinaryCache
+}
+
+// resolveRhubarbBinary — locate the Rhubarb Lip Sync CLI for the Nova avatar.
+// Not distributed with the app yet (see avatar-ipc.ts), so this only finds a
+// dev-machine install: an explicit HERMES_RHUBARB_BIN override, a
+// `~/bin/Rhubarb-Lip-Sync-*/rhubarb` extraction (how the release zip lands
+// when unpacked by hand), or PATH. Returns null — not a bare 'rhubarb' guess
+// like resolveGitBinary's git fallback — so the IPC handler can tell the
+// renderer lip sync isn't available instead of trying to spawn a missing
+// binary. Cached after first probe.
+let _rhubarbBinaryCache: string | null | undefined
+
+function resolveRhubarbBinary(): string | null {
+  if (_rhubarbBinaryCache !== undefined) {
+    return _rhubarbBinaryCache
+  }
+
+  const override = process.env.HERMES_RHUBARB_BIN
+
+  if (override && fileExists(override)) {
+    _rhubarbBinaryCache = override
+
+    return _rhubarbBinaryCache
+  }
+
+  const binDir = path.join(os.homedir(), 'bin')
+
+  try {
+    const match = fs
+      .readdirSync(binDir)
+      .filter(name => name.startsWith('Rhubarb-Lip-Sync-') && !name.endsWith('.zip'))
+      .sort()
+      .reverse()
+      .map(name => path.join(binDir, name, 'rhubarb'))
+      .find(fileExists)
+
+    if (match) {
+      _rhubarbBinaryCache = match
+
+      return _rhubarbBinaryCache
+    }
+  } catch {
+    // ~/bin doesn't exist or isn't readable — fall through to PATH.
+  }
+
+  _rhubarbBinaryCache = findOnPath('rhubarb')
+
+  return _rhubarbBinaryCache
 }
 
 // resolveGhBinary — locate the GitHub CLI. GUI-launched apps get a minimal PATH
@@ -17777,6 +17826,7 @@ registerFsIpc({
 
 // Git-driven features (worktrees, review pane, repo scan) — see git-ipc.ts.
 registerGitIpc({ resolveGitBinary, resolveGhBinary })
+registerAvatarIpc({ resolveRhubarbBinary })
 
 // Client-side loopback callback for MCP OAuth against remote backends — see
 // mcp-oauth-callback-ipc.ts.

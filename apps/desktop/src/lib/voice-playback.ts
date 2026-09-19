@@ -1,6 +1,8 @@
 import { resolveGatewayWsUrl } from '@hermes/shared'
 
 import { getApiRequestConnection, getApiRequestProfile, speakText } from '@/hermes'
+import { analyzeLipSyncForAudio } from '@/lib/avatar-lipsync'
+import { driveVisemeFromAnalyser, driveVisemeFromCues } from '@/lib/avatar-playback-driver'
 import {
   cutSentences,
   directTtsConfig,
@@ -8,6 +10,7 @@ import {
   synthesizeSpeechClientDirect
 } from '@/lib/voice-client-direct'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
+import { $avatarEnabled } from '@/store/avatar'
 import {
   $voicePlayback,
   setVoicePlaybackState,
@@ -210,6 +213,7 @@ function openClientDirectSpeechSession(tts: DirectTtsConfig, options: VoicePlayb
   const queue: string[] = []
   let synthesizing = false
   let playing: HTMLAudioElement | null = null
+  let stopViseme: (() => void) | null = null
 
   let settle: (value: 'done' | 'fallback') => void = () => undefined
 
@@ -221,6 +225,8 @@ function openClientDirectSpeechSession(tts: DirectTtsConfig, options: VoicePlayb
 
       settled = true
       currentStop = null
+      stopViseme?.()
+      stopViseme = null
 
       if (playing) {
         playing.pause()
@@ -268,13 +274,38 @@ function openClientDirectSpeechSession(tts: DirectTtsConfig, options: VoicePlayb
         }
 
         const url = URL.createObjectURL(new Blob([bytes], { type: 'audio/mpeg' }))
+        // Kick off lip-sync analysis alongside playback (never blocks it) —
+        // wavFromAudioBuffer's decode copies `bytes` internally, so this is
+        // safe to run concurrently with the Blob above, which also copies.
+        const lipSyncPromise = $avatarEnabled.get() ? analyzeLipSyncForAudio(bytes) : Promise.resolve(null)
 
         try {
           await new Promise<void>((resolve, reject) => {
             const audio = new Audio(url)
             playing = audio
-            audio.addEventListener('ended', () => resolve(), { once: true })
-            audio.addEventListener('error', () => reject(new Error('Playback failed')), { once: true })
+            void lipSyncPromise.then(cues => {
+              if (cues && cues.length > 0 && playing === audio) {
+                stopViseme = driveVisemeFromCues(cues, () => audio.currentTime)
+              }
+            })
+            audio.addEventListener(
+              'ended',
+              () => {
+                stopViseme?.()
+                stopViseme = null
+                resolve()
+              },
+              { once: true }
+            )
+            audio.addEventListener(
+              'error',
+              () => {
+                stopViseme?.()
+                stopViseme = null
+                reject(new Error('Playback failed'))
+              },
+              { once: true }
+            )
             void audio.play().catch(reject)
           })
         } catch {
@@ -351,6 +382,12 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
   ws.binaryType = 'arraybuffer'
 
   let context: AudioContext | null = null
+  // Streamed PCM has no pre-buffered audio to run Rhubarb against, so this
+  // path drives the avatar from live amplitude instead (see
+  // driveVisemeFromAnalyser) — every scheduled chunk routes through this
+  // node instead of straight to the destination.
+  let analyser: AnalyserNode | null = null
+  let stopViseme: (() => void) | null = null
   let streamRate = 24_000
   let nextStartAt = 0
   let carry: null | Uint8Array = null
@@ -369,6 +406,9 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
 
       settled = true
       currentStop = null
+      stopViseme?.()
+      stopViseme = null
+      analyser = null
 
       try {
         ws.close()
@@ -437,7 +477,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
 
     const source = context.createBufferSource()
     source.buffer = buffer
-    source.connect(context.destination)
+    source.connect(analyser ?? context.destination)
 
     const startAt = Math.max(context.currentTime + 0.05, nextStartAt)
     source.start(startAt)
@@ -479,6 +519,13 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
       // dashboard-embedded surface relies on this resume.
       if (context.state === 'suspended') {
         void context.resume().catch(() => undefined)
+      }
+
+      if ($avatarEnabled.get()) {
+        analyser = context.createAnalyser()
+        analyser.fftSize = 2048
+        analyser.connect(context.destination)
+        stopViseme = driveVisemeFromAnalyser(analyser)
       }
 
       nextStartAt = 0
@@ -579,9 +626,21 @@ async function playSpeechDataUrl(
     return false
   }
 
+  // Fire off in parallel with playback setup below — never blocks it. The
+  // data URL is base64 MP3; fetch() decodes data: URLs natively, cheaper
+  // than a manual base64 decode.
+  const lipSyncPromise = $avatarEnabled.get()
+    ? fetch(response.data_url)
+        .then(res => res.arrayBuffer())
+        .then(analyzeLipSyncForAudio)
+        .catch(() => null)
+    : Promise.resolve(null)
+
   const audio = new Audio(response.data_url)
   currentAudio = audio
   setVoicePlaybackState(currentState('speaking', options, audio))
+
+  let stopViseme: (() => void) | null = null
 
   await new Promise<void>((resolve, reject) => {
     let stall: number | null = null
@@ -592,6 +651,8 @@ async function playSpeechDataUrl(
         stall = null
       }
 
+      stopViseme?.()
+      stopViseme = null
       audio.removeEventListener('ended', onEnded)
       audio.removeEventListener('error', onError)
       audio.removeEventListener('timeupdate', armStall)
@@ -624,6 +685,11 @@ async function playSpeechDataUrl(
       resolve()
     }
 
+    void lipSyncPromise.then(cues => {
+      if (cues && cues.length > 0 && currentAudio === audio) {
+        stopViseme = driveVisemeFromCues(cues, () => audio.currentTime)
+      }
+    })
     audio.addEventListener('ended', onEnded, { once: true })
     audio.addEventListener('error', onError, { once: true })
     audio.addEventListener('timeupdate', armStall)

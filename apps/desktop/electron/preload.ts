@@ -15,6 +15,13 @@ const hudNativeDrag = hudWindowing?.nativeDrag === true
 const launchFlags = ipcRenderer.sendSync('hermes:launch-flags')
 
 contextBridge.exposeInMainWorld('hermesDesktop', {
+  // Nova avatar lip sync: renderer transcodes TTS audio to WAV (audio decode
+  // is a renderer/Web Audio concern), main shells out to the native Rhubarb
+  // binary and hands back mouth-cue timing. Rejects when rhubarb isn't
+  // installed — the caller falls back to amplitude-only mouth movement.
+  avatar: {
+    analyzeLipSync: (wav: ArrayBuffer) => ipcRenderer.invoke('hermes:avatar:lipsync', wav)
+  },
   glassSupported: translucencySupport?.glass === true,
   translucencySupported: translucencySupport?.translucency === true,
   // Launch-flag fact: the app was started with --local, so the renderer may

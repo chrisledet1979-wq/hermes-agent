@@ -188,7 +188,11 @@ export default defineConfig(({ command }) => ({
               name: 'shiki',
               test: /node_modules[\\/](shiki|@shikijs|react-shiki|@streamdown[\\/]code|oniguruma-to-es|oniguruma-parser|regex(-[^\\/]+)?)[\\/]/
             },
-            { name: 'katex', test: /node_modules[\\/]katex[\\/]/ }
+            { name: 'katex', test: /node_modules[\\/]katex[\\/]/ },
+            // Nova avatar viewer only — dynamically imported by
+            // avatar-panel.tsx/nova-viewer.tsx, so this chunk is never
+            // fetched unless a user enables the avatar toggle.
+            { name: 'vendor-avatar', test: /node_modules[\\/]three[\\/]/ }
           ]
         }
       }

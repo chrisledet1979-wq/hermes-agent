@@ -5,6 +5,7 @@ import type { ScreenshotApi } from '../electron/command-screenshot-types'
 import type { HermesNotification } from '../electron/notification-types'
 import type { PoolLimits } from '../electron/pool-limits'
 
+import type { MouthCue } from './lib/avatar-lipsync'
 import type { WakeIndicatorState } from './lib/wake-indicator'
 import type {
   PetOverlayBounds,
@@ -19,6 +20,12 @@ export {}
 declare global {
   interface Window {
     hermesDesktop: {
+      // Nova avatar lip sync: hand a WAV buffer (already transcoded by the
+      // renderer) to the native Rhubarb binary, get mouth-cue timing back.
+      // Rejects when rhubarb isn't installed on this machine.
+      avatar: {
+        analyzeLipSync: (wav: ArrayBuffer) => Promise<MouthCue[]>
+      }
       // Resolve a backend connection. Omit `profile` (or pass the primary) for
       // the window's backend; pass a named profile to lazily spawn/reuse that
       // profile's backend from the pool.
