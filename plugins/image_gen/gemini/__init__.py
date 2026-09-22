@@ -104,8 +104,11 @@ def _resolve_model(explicit: Optional[str] = None) -> str:
 def _api_key() -> Optional[str]:
     """Return the direct Google key, keeping the text-provider precedence."""
     try:
+        # Prefer GEMINI_API_KEY when both aliases are present. It is the
+        # canonical key name for AI Studio; falling back to GOOGLE_API_KEY
+        # preserves compatibility with existing installations.
         return (
-            get_secret("GOOGLE_API_KEY") or get_secret("GEMINI_API_KEY") or ""
+            get_secret("GEMINI_API_KEY") or get_secret("GOOGLE_API_KEY") or ""
         ).strip() or None
     except Exception as exc:  # noqa: BLE001 - scoped-secret failures are auth failures
         logger.debug("Google AI Studio credential lookup failed: %s", exc)
