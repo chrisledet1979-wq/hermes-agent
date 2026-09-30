@@ -34,11 +34,16 @@ a2a_agents:
 The agent gets five tools:
 
 - `a2a_discover(url)` — what can this agent do?
-- `a2a_call(agent, message, context_id?)` — send it a task, get the reply.
+- `a2a_call(agent, message, context_id?, files?)` — send it a task, optionally with local file paths, and get the reply.
 - `a2a_list()` — configured peers, saved conversations, metrics.
 - `a2a_history(context_id)` — recall a saved A2A conversation.
 - `a2a_orchestrate(capability, message, mode?)` — fan-out a task to every
   peer advertising a capability (`all` / `first` / `best`).
+
+For file transfer, pass up to four local document, image, audio, or video paths in
+`files`. Attach files only when the user asks to send them. The client sends their
+bytes in authenticated A2A FileParts, with an 8 MiB combined limit; URL references,
+archives, executables, and other unsupported types are refused.
 
 ## Inbound — be callable
 

@@ -5,11 +5,15 @@ capabilities}}``. Stdlib urllib; wire format is A2A v1.0 ``SendMessage`` (v0.3 r
 from __future__ import annotations
 
 import contextlib
+import base64
 import json
 import logging
+import mimetypes
 import os
+import stat
 import urllib.error
 import urllib.request
+from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Optional
 
@@ -21,6 +25,13 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_TIMEOUT = 120
 _ORCHESTRATE_MAX_WORKERS = 6  # max parallel peers for fan-out
+_MAX_FILE_BYTES = 8 * 1024 * 1024
+_MAX_TOTAL_FILE_BYTES = 8 * 1024 * 1024
+_MAX_FILES = 4
+_ALLOWED_FILE_SUFFIXES = frozenset({
+    ".txt", ".md", ".pdf", ".doc", ".docx", ".odt", ".rtf", ".csv", ".json",
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp3", ".m4a", ".wav", ".mp4", ".mov", ".webm",
+})
 
 
 def _load_config() -> dict:
@@ -93,7 +104,8 @@ def _rpc_url(base_url: str, card: Optional[dict]) -> str:
     return base_url.rstrip("/")
 
 
-def _send_task(agent_label: str, peer: dict, message: str, context_id: str) -> tuple[str, str, str]:
+def _send_task(agent_label: str, peer: dict, message: str, context_id: str,
+               files: Optional[list[dict]] = None) -> tuple[str, str, str]:
     """One SendMessage to a peer -> (reply_text, context_id, state). Raises urllib errors /
     ValueError for the caller to format; handles redaction, audit, persistence, metrics."""
     base_url = peer.get("url", "")
@@ -106,8 +118,15 @@ def _send_task(agent_label: str, peer: dict, message: str, context_id: str) -> t
     ctx = context_id or protocol.new_context_id()
     safe_message = security.redact_outbound(message)
     # v1.0: contextId lives inside the Message, not at the params top level.
+    outgoing_message = protocol.text_message(protocol.ROLE_USER, safe_message, context_id=ctx)
+    for attachment in files or []:
+        outgoing_message["parts"].append({
+            "raw": base64.b64encode(attachment["data"]).decode("ascii"),
+            "filename": attachment["name"],
+            "mediaType": attachment["media_type"],
+        })
     rpc_body = {"jsonrpc": "2.0", "id": protocol.new_task_id(), "method": "SendMessage",
-                "params": {"message": protocol.text_message(protocol.ROLE_USER, safe_message, context_id=ctx)}}
+                "params": {"message": outgoing_message}}
     iface = _select_jsonrpc_interface(card)
     tenant = str(iface["tenant"]) if iface and iface.get("tenant") else str(peer.get("tenant") or "")
     if tenant:
@@ -182,7 +201,11 @@ def a2a_call(args: dict, **_: Any) -> str:
     if not peer or not peer.get("url"):
         return f"Error: unknown agent '{agent}'. Configure it under 'a2a_agents' in config.yaml or pass a full http(s):// URL."
     try:
-        reply, reply_ctx, state = _send_task(agent, peer, message, context_id)
+        files = _read_attachments(args.get("files"))
+    except (OSError, ValueError) as e:
+        return f"Error: cannot attach files — {e}."
+    try:
+        reply, reply_ctx, state = _send_task(agent, peer, message, context_id, files)
     except urllib.error.HTTPError as e:
         return _HTTP_CALL_ERRORS.get(e.code, "Error: call to '{agent}' failed — HTTP {code}.").format(agent=agent, code=e.code)
     except ValueError as e:
@@ -195,6 +218,43 @@ def a2a_call(args: dict, **_: Any) -> str:
     if state == protocol.STATE_INPUT_REQUIRED:
         body += f"\n\n(The peer needs more input — answer by calling a2a_call again with context_id '{reply_ctx}'.)"
     return f"{header}\n{body}"
+
+
+def _read_attachments(paths: Any) -> list[dict]:
+    """Read user-selected local files for a single bounded A2A message."""
+    if paths is None or paths == "":
+        return []
+    if isinstance(paths, str):
+        paths = [paths]
+    if not isinstance(paths, list) or not 1 <= len(paths) <= _MAX_FILES:
+        raise ValueError("provide between 1 and 4 local file paths")
+    attachments = []
+    total = 0
+    for raw_path in paths:
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            raise ValueError("file paths must be non-empty strings")
+        path = Path(raw_path).expanduser()
+        if path.suffix.lower() not in _ALLOWED_FILE_SUFFIXES:
+            raise ValueError(f"unsupported file type: {path.suffix or '(no extension)'}")
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        except OSError as exc:
+            raise ValueError(f"file is unavailable or is a symlink: {path}") from exc
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError(f"not a regular file: {path}")
+            if info.st_size <= 0 or info.st_size > _MAX_FILE_BYTES:
+                raise ValueError(f"file must be between 1 byte and 8 MiB: {path.name}")
+            data = stream.read(_MAX_FILE_BYTES + 1)
+        if len(data) != info.st_size or len(data) > _MAX_FILE_BYTES:
+            raise ValueError(f"file changed while being read or exceeds 8 MiB: {path.name}")
+        total += len(data)
+        if total > _MAX_TOTAL_FILE_BYTES:
+            raise ValueError("combined attachment size exceeds 8 MiB")
+        attachments.append({"name": path.name, "data": data,
+                            "media_type": mimetypes.guess_type(path.name)[0] or "application/octet-stream"})
+    return attachments
 
 
 def a2a_list(args: dict | None = None, **_: Any) -> str:
@@ -303,9 +363,12 @@ _TOOLS: dict[str, tuple[Any, str, dict, list[str]]] = {
     "a2a_call": (a2a_call,
                  "Send a natural-language task to a remote A2A agent and return its reply. The agent is a peer "
                  "(any A2A-compliant framework), not a sub-agent you control. Pass 'context_id' from a previous "
-                 "reply to continue a multi-turn exchange.",
+                 "reply to continue a multi-turn exchange. Attach local files only when the user explicitly asks "
+                 "you to send them; supported document, image, audio, and video files are limited to 8 MiB total.",
                  {"agent": _str("Configured peer name (from a2a_agents) or a full http(s):// URL."),
                   "message": _str("The task / message to send the peer, in natural language."),
+                  "files": {"type": "array", "items": _str("Local file path to attach. Only send files explicitly requested by the user; supported documents, images, audio, and video, up to 8 MiB total."),
+                            "maxItems": _MAX_FILES, "description": "Optional local file paths to send as authenticated A2A byte attachments (8 MiB combined maximum)."},
                   "context_id": _str("Optional: context id from a prior reply, to continue the conversation.")},
                  ["agent", "message"]),
     "a2a_list": (a2a_list, "List configured A2A peer agents, persisted A2A conversations, and metrics.", {}, []),

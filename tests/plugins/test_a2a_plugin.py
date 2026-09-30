@@ -10,6 +10,7 @@ with a mocked agent handler.
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import hmac
 import json
@@ -486,6 +487,37 @@ class TestClientTools:
         assert part["mediaType"] == "text/plain"
         # Outbound redaction applied before sending.
         assert "sk-abcdefghij" not in part["text"]
+
+    def test_call_sends_file_as_v1_byte_part(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(tools, "_load_config",
+                            lambda: {"a2a_agents": {"nova": {"url": "http://nova:9901"}}})
+        monkeypatch.setattr(tools, "_http_get_json", lambda url, h, t: None)
+        attachment = tmp_path / "notes.txt"
+        attachment.write_bytes(b"safe test attachment")
+        captured = {}
+
+        def fake_post(url, body, headers, timeout):
+            captured["parts"] = body["params"]["message"]["parts"]
+            return protocol.jsonrpc_result(
+                body["id"], protocol.build_task("t", "c1", protocol.STATE_COMPLETED, "received"))
+
+        monkeypatch.setattr(tools, "_http_post_json", fake_post)
+        out = tools.a2a_call({"agent": "nova", "message": "Please receive this file.",
+                              "files": [str(attachment)]})
+        assert "received" in out
+        assert captured["parts"][0]["text"] == "Please receive this file."
+        file_part = captured["parts"][1]
+        assert file_part["filename"] == "notes.txt"
+        assert file_part["mediaType"] == "text/plain"
+        assert base64.b64decode(file_part["raw"]) == b"safe test attachment"
+
+    def test_call_refuses_unsupported_attachment(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(tools, "_load_config",
+                            lambda: {"a2a_agents": {"nova": {"url": "http://nova:9901"}}})
+        bad_file = tmp_path / "payload.exe"
+        bad_file.write_bytes(b"no")
+        out = tools.a2a_call({"agent": "nova", "message": "send", "files": [str(bad_file)]})
+        assert "unsupported file type" in out
 
     def test_call_reports_input_required(self, monkeypatch):
         monkeypatch.setattr(tools, "_load_config",

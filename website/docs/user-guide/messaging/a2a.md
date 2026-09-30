@@ -46,7 +46,7 @@ With the `a2a` toolset enabled, the agent gets:
 | Tool | What it does |
 |---|---|
 | `a2a_discover(url)` | Fetch and summarize a peer's Agent Card |
-| `a2a_call(agent, message, context_id?)` | Send a task, get the reply; multi-turn via `context_id` |
+| `a2a_call(agent, message, context_id?, files?)` | Send a task, optionally with local file paths; multi-turn via `context_id` |
 | `a2a_list()` | Configured peers, saved conversations, metrics |
 | `a2a_history(context_id)` | Recall a persisted A2A conversation |
 | `a2a_orchestrate(capability, message, mode?)` | Fan a task out to every peer advertising a capability (`all` / `first` / `best`) |
@@ -63,6 +63,11 @@ a2a_agents:
 ```
 
 Then just ask: *"Ask the researcher agent to summarize today's arXiv postings."* Direct URLs work too — `a2a_call` accepts any A2A endpoint.
+
+To transfer files, pass up to four local document, image, audio, or video paths in
+`files`, and only attach them when the user explicitly asks. Hermes sends the file
+bytes as A2A FileParts; the combined limit is 8 MiB. URL references, archives,
+executables, and unsupported file types are refused.
 
 ## Inbound: being callable
 
