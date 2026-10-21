@@ -118,10 +118,12 @@ def _in_excluded_root_dir(rel_path: Path) -> bool:
     return len(parts) >= 2 and parts[0] == "cache" and parts[1] not in _KEPT_CACHE_SUBDIRS
 
 
-# SQLite sidecars are excluded because ``*.db`` is snapshotted via ``sqlite3.backup()``:
+# SQLite sidecars are excluded because SQLite databases are snapshotted via ``sqlite3.backup()``:
 # shipping the live WAL/SHM/journal alongside would pair a fresh snapshot with stale sidecar
 # state and produce a torn restore on next open. They are regenerated on first connection.
-_SQLITE_SIDECAR_SUFFIXES = (".db-wal", ".db-shm", ".db-journal")
+_SQLITE_SUFFIXES = (".db", ".sqlite", ".sqlite3")
+_SQLITE_SIDECAR_SUFFIXES = tuple(extension + sidecar for extension in _SQLITE_SUFFIXES
+                                 for sidecar in ("-wal", "-shm", "-journal"))
 _EXCLUDED_SUFFIXES = (".pyc", ".pyo", *_SQLITE_SIDECAR_SUFFIXES)
 
 # File names to skip (runtime state that's meaningless on another machine)
@@ -506,7 +508,7 @@ def _zip_sqlite_snapshot(zf: zipfile.ZipFile, abs_path: Path, rel_path: Path, ou
 def _write_zip_entries(
     zf: zipfile.ZipFile, files_to_add: list[tuple[Path, Path]], out_path: Path,
     *, on_db_failure, on_error, on_progress, track_bytes: bool) -> int:
-    """Add every ``(abs_path, rel_path)`` to *zf*, WAL-safe for ``*.db``; return bytes archived.
+    """Add every ``(abs_path, rel_path)`` to *zf*, WAL-safe for SQLite database extensions; return bytes archived.
 
     ``on_db_failure(rel_path)`` runs when a SQLite snapshot fails (may raise to abort);
     ``on_error(rel_path, exc)`` records a read failure; ``on_progress(i)`` fires every 500 files;
@@ -515,7 +517,7 @@ def _write_zip_entries(
     total_bytes = 0
     for i, (abs_path, rel_path) in enumerate(files_to_add, 1):
         try:
-            if abs_path.suffix == ".db":
+            if abs_path.suffix.lower() in _SQLITE_SUFFIXES:
                 size = _zip_sqlite_snapshot(zf, abs_path, rel_path, out_path)
                 if size is None:
                     on_db_failure(rel_path)
@@ -928,7 +930,7 @@ def _import_members(
             if home.resolve().is_relative_to(root_res):
                 homes.add(home)
         target = hermes_root / rel
-        if target.suffix == ".db" and target.resolve().is_relative_to(root_res):
+        if target.suffix.lower() in _SQLITE_SUFFIXES and target.resolve().is_relative_to(root_res):
             homes.update([target.absolute().parent, target.resolve().parent])
     with exclusive_maintenance(homes):
         return _import_members_exclusive(zf, members, prefix, hermes_root, file_count)
@@ -1045,7 +1047,7 @@ def _import_members_exclusive(
 
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            if target.suffix == ".db":
+            if target.suffix.lower() in _SQLITE_SUFFIXES:
                 # Count before the write: afterwards the rows this import
                 # drops are gone and there is nothing left to compare.
                 before = _count_session_rows(target)
@@ -1055,7 +1057,7 @@ def _import_members_exclusive(
                     db_shrunk.append((rel, before, after))
             else:
                 _extract_member_atomically(zf, member, target, new_file_mode)
-            if target.name in _SECRET_FILE_NAMES:
+            if target.name in _SECRET_FILE_NAMES or target.suffix.lower() in _SQLITE_SUFFIXES:
                 os.chmod(target, 0o600)
             restored += 1
         except (OSError, *_ZIP_MEMBER_READ_ERRORS) as exc:
@@ -1338,7 +1340,7 @@ def _create_quick_snapshot_locked(
                 if "/workspaces/" in f"/{sub_rel}/" or "/attachments/" in f"/{sub_rel}/":
                     continue
                 if _too_large(sub, sub_rel):
-                    if sub.suffix == ".db":
+                    if sub.suffix.lower() in _SQLITE_SUFFIXES:
                         oversized_skipped.append(sub_rel)
                     continue
                 dst = staging_dir / sub_rel
@@ -1347,7 +1349,7 @@ def _create_quick_snapshot_locked(
                     # Route SQLite DBs through the WAL-safe backup() path so a
                     # board DB with an open WAL (the gateway may hold it at
                     # snapshot time) is captured consistently.
-                    if sub.suffix == ".db":
+                    if sub.suffix.lower() in _SQLITE_SUFFIXES:
                         if not _safe_copy_db(sub, dst):
                             failed_dbs.append(sub_rel)
                             print(
@@ -1371,7 +1373,7 @@ def _create_quick_snapshot_locked(
             continue
 
         if _too_large(src, rel):
-            if src.suffix == ".db":
+            if src.suffix.lower() in _SQLITE_SUFFIXES:
                 oversized_skipped.append(rel)
             continue
 
@@ -1379,7 +1381,7 @@ def _create_quick_snapshot_locked(
         dst.parent.mkdir(parents=True, exist_ok=True)
 
         try:
-            if src.suffix == ".db":
+            if src.suffix.lower() in _SQLITE_SUFFIXES:
                 if not _safe_copy_db(src, dst):
                     failed_dbs.append(rel)
                     print(
@@ -1566,7 +1568,7 @@ def _snapshot_epochs_restorable(files, entry_paths) -> bool:
 def _restore_snapshot_entry(rel: str, src: Path, dst: Path) -> bool:
     """Publish one quick-snapshot file over ``dst``; False (logged) when refused or failed."""
     try:
-        if dst.suffix == ".db":
+        if dst.suffix.lower() in _SQLITE_SUFFIXES:
             # Restore through SQLite backup API so live connections
             # (gateway, dashboard, another CLI session) see the
             # restored data instead of continuing to serve stale
@@ -1639,7 +1641,7 @@ def _restore_quick_snapshot_exclusive(snapshot_id: str, home: Path) -> bool:
     homes = {home}
     for rel in meta.get("files", {}):
         entry = _entry_paths(rel)
-        if entry and entry[1].suffix == ".db":
+        if entry and entry[1].suffix.lower() in _SQLITE_SUFFIXES:
             homes.update([entry[1].absolute().parent, entry[1].resolve().parent])
     with exclusive_maintenance(homes):
         # Epoch safety is a whole-profile preflight: copying config first would
