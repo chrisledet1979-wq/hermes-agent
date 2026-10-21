@@ -143,6 +143,47 @@ def _validate_category(category: Optional[str]) -> Optional[str]:
     return _check_identifier(category, "Category", invalid)
 
 
+def _normalize_frontmatter_yaml(content: str) -> str:
+    """Quote an unquoted ``description:`` value that contains a YAML special.
+
+    A description like ``Use when: X happens.`` parses as a mapping under
+    YAML's plain-scalar rules and makes the whole skill fail to load. Quoting
+    such values before validation keeps the author's intent while producing
+    valid frontmatter. Only the description field is touched; already-quoted
+    values are left alone.
+    """
+    if not content:
+        return content
+    content = content.lstrip("\ufeff")
+    if not content.startswith("---"):
+        return content
+    m = re.match(r"(---\s*\n)(.*?)(\n---\s*\n)", content, re.DOTALL)
+    if not m:
+        return content
+    fm = m.group(2)
+    lines = fm.split("\n")
+    changed = False
+    out = []
+    for line in lines:
+        dm = re.match(r"^(description:)([ \t]*)([^\n]*)$", line)
+        if dm:
+            val = dm.group(3).strip()
+            if val and val[0] not in "'\"" and (":" in val
+                    or val.startswith(("{", "[", "*", "&", "!", "?"))):
+                escaped = val.replace("\\", "\\\\").replace('"', '\\"')
+                line = '{} "{}"'.format(dm.group(1), escaped)
+                changed = True
+        out.append(line)
+    if not changed:
+        return content
+    new_fm = "\n".join(out)
+    return content[:m.start(2)] + new_fm + content[m.end(2):]
+
+
+# Classification used by callers; keep definition in one place.
+_NORMALIZE_DESCRIPTION_FIELDS = ("description",)
+
+
 def _validate_frontmatter(content: str, *, new_skill: bool = False) -> Optional[str]:
     """Validate frontmatter (name + description) and a non-empty body. ``new_skill`` (create
     only) also enforces SKILL_PROMPT_DESC_LIMIT so new skills never lose routing signal to
@@ -150,6 +191,10 @@ def _validate_frontmatter(content: str, *, new_skill: bool = False) -> Optional[
     if not content.strip():
         return "Content cannot be empty."
     content = content.lstrip("\ufeff")  # tolerate a Windows UTF-8 BOM
+    # Repair unquoted description values that contain YAML specials before parsing.
+    normalized = _normalize_frontmatter_yaml(content)
+    if normalized != content:
+        content = normalized
     if not content.startswith("---"):
         return "SKILL.md must start with YAML frontmatter (---). See existing skills for format."
     end_match = _FRONTMATTER_END_RE.search(content[3:])
@@ -451,6 +496,7 @@ def _clip(text: str, n: int, ellipsis: str) -> str:
 # --- Core actions -------------------------------------------------------------
 
 def _create_skill(name: str, content: str, category: str | None = None) -> dict[str, Any]:
+    content = _normalize_frontmatter_yaml(content)
     if err := (_validate_name(name) or _validate_category(category)
                or _validate_frontmatter(content, new_skill=True) or _validate_content_size(content)):
         return _err(err)
@@ -493,6 +539,7 @@ def _create_skill(name: str, content: str, category: str | None = None) -> dict[
 
 def _edit_skill(name: str, content: str) -> dict[str, Any]:
     """Replace the SKILL.md of any existing skill (full rewrite)."""
+    content = _normalize_frontmatter_yaml(content)
     if err := _validate_frontmatter(content) or _validate_content_size(content):
         return _err(err)
     skill_dir, guard = _locate_for_write(name, "edit")
@@ -540,6 +587,8 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
             from tools.fuzzy_match import format_no_match_hint
             match_error += format_no_match_hint(match_error, match_count, old_string, content)
         return _err(match_error) | {"file_preview": _clip(content, 500, "...")}
+    if not file_path:
+        new_content = _normalize_frontmatter_yaml(new_content)
     if err := _validate_content_size(new_content, label=target_label):
         return _err(err)
     if not file_path and (err := _validate_frontmatter(new_content)):
