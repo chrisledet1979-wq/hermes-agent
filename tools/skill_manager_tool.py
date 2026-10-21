@@ -203,7 +203,10 @@ def _validate_frontmatter(content: str, *, new_skill: bool = False) -> Optional[
     try:
         parsed = yaml.safe_load(content[3:end_match.start() + 3])
     except yaml.YAMLError as e:
-        return f"YAML frontmatter parse error: {e}"
+        return (
+            f"YAML frontmatter parse error: {e} "
+            f"(tip: quote scalar values containing ':' or special characters, e.g. "
+            f"description: \"Use when: something happens.\"; tabs/spaces alone are not enough.)")
     if not isinstance(parsed, dict):
         return "Frontmatter must be a YAML mapping (key: value pairs)."
     for field in ("name", "description"):
