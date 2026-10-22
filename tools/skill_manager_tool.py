@@ -24,6 +24,7 @@ from utils import atomic_write_text, is_truthy_value
 from hermes_cli.config import cfg_get
 from agent.skill_utils import (
     extract_skill_description,
+    normalize_frontmatter_yaml as _normalize_frontmatter_yaml,
     is_skill_description_truncated_for_prompt,
     parse_frontmatter as _parse_frontmatter,
     SKILL_PROMPT_DESC_LIMIT)
@@ -141,43 +142,6 @@ def _validate_category(category: Optional[str]) -> Optional[str]:
     if "/" in category or "\\" in category:
         return invalid
     return _check_identifier(category, "Category", invalid)
-
-
-def _normalize_frontmatter_yaml(content: str) -> str:
-    """Quote an unquoted ``description:`` value that contains a YAML special.
-
-    A description like ``Use when: X happens.`` parses as a mapping under
-    YAML's plain-scalar rules and makes the whole skill fail to load. Quoting
-    such values before validation keeps the author's intent while producing
-    valid frontmatter. Only the description field is touched; already-quoted
-    values are left alone.
-    """
-    if not content:
-        return content
-    content = content.lstrip("\ufeff")
-    if not content.startswith("---"):
-        return content
-    m = re.match(r"(---\s*\n)(.*?)(\n---\s*\n)", content, re.DOTALL)
-    if not m:
-        return content
-    fm = m.group(2)
-    lines = fm.split("\n")
-    changed = False
-    out = []
-    for line in lines:
-        dm = re.match(r"^(description:)([ \t]*)([^\n]*)$", line)
-        if dm:
-            val = dm.group(3).strip()
-            if val and val[0] not in "'\"" and (":" in val
-                    or val.startswith(("{", "[", "*", "&", "!", "?"))):
-                escaped = val.replace("\\", "\\\\").replace('"', '\\"')
-                line = '{} "{}"'.format(dm.group(1), escaped)
-                changed = True
-        out.append(line)
-    if not changed:
-        return content
-    new_fm = "\n".join(out)
-    return content[:m.start(2)] + new_fm + content[m.end(2):]
 
 
 # Classification used by callers; keep definition in one place.
