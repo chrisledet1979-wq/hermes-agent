@@ -64,10 +64,46 @@ def yaml_load(content: str):
     return _yaml_load_fn(content)
 
 
+def normalize_frontmatter_yaml(content: str) -> str:
+    """Quote an unquoted ``description:`` value that contains a YAML special.
+
+    Read-time twin of tools.skill_manager_tool._normalize_frontmatter_yaml.
+    Only the description field is repaired; already-quoted values untouched.
+    """
+    if not content:
+        return content
+    content = content.lstrip("\ufeff")
+    if not content.startswith("---"):
+        return content
+    import re as _re
+    m = _re.match(r"(---\s*\n)(.*?)(\n---\s*\n)", content, _re.DOTALL)
+    if not m:
+        return content
+    lines = m.group(2).split("\n")
+    changed = False
+    out = []
+    for line in lines:
+        import re as _re2
+        dm = _re2.match(r"^(description:)([ \t]*)([^\n]*)$", line)
+        if dm:
+            val = dm.group(3).strip()
+            if val and val[0] not in "\"'" and (":" in val
+                    or val.startswith(("{", "[", "*", "&", "!", "?"))):
+                escaped = val.replace("\\", "\\\\").replace('"', '\\"')
+                line = '{} "{}"'.format(dm.group(1), escaped)
+                changed = True
+        out.append(line)
+    if not changed:
+        return content
+    new_fm = "\n".join(out)
+    return content[:m.start(2)] + new_fm + content[m.end(2):]
+
+
 def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
     """Parse YAML frontmatter from markdown; returns (frontmatter_dict, body).
     Malformed YAML falls back to key:value line splitting. A leading UTF-8 BOM
     (Windows editors) is stripped first or it would defeat the ``---`` fence check."""
+    content = normalize_frontmatter_yaml(content)
     content = content.removeprefix("\ufeff")
     end_match = re.search(r"\n---\s*\n", content[3:]) if content.startswith("---") else None
     if not end_match:
