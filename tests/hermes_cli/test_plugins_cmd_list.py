@@ -22,6 +22,23 @@ def _args(**kwargs):
     return argparse.Namespace(**defaults)
 
 
+@pytest.mark.parametrize("directory", [".antigravity-plugin", ".muse-plugin"])
+def test_foreign_harness_manifest_does_not_hide_native_plugin(tmp_path, caplog, directory):
+    from hermes_cli.plugins_discovery import scan_directory
+
+    package = tmp_path / "skills-package"
+    foreign = package / directory
+    foreign.mkdir(parents=True)
+    (foreign / "plugin.json").write_text('{"name":"skills-package","version":"1.0.0"}')
+    native = package / ".hermes-plugin"
+    native.mkdir()
+    (native / "plugin.yaml").write_text("name: skills-package\nversion: 1.0.0\n")
+    with caplog.at_level(logging.WARNING):
+        manifests = scan_directory(tmp_path, "user")
+    assert [manifest.key for manifest in manifests] == ["skills-package/.hermes-plugin"]
+    assert "Failed to parse" not in caplog.text
+
+
 def test_filter_plugin_entries_enabled_only():
     entries = [
         ("disk-cleanup", "2.0.0", "Bundled", "bundled", None, "disk-cleanup"),
