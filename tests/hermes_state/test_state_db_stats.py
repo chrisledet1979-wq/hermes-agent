@@ -214,6 +214,36 @@ def test_render_warns_on_large_db():
     assert warns
 
 
+def test_render_large_db_with_pruning_enabled_keeps_storage_remedy():
+    from hermes_cli.doctor_state import STATE_DB_SIZE_WARN_BYTES, _render_state_db_stats
+
+    rows = _render_state_db_stats(
+        _base_stats(logical_size_bytes=STATE_DB_SIZE_WARN_BYTES + 1, fts_rebuild_pending=True),
+        auto_prune=True,
+    )
+    warnings = " ".join(text + " " + detail for kind, text, detail in rows if kind == "warn")
+    assert "already enabled" in warnings
+    assert "consider enabling" not in warnings
+    assert "optimize-storage" in warnings
+
+
+def test_doctor_storage_issue_respects_effective_pruning_config(tmp_path, monkeypatch):
+    from hermes_cli import config_effective, doctor_state
+    import hermes_state_dbfile
+
+    monkeypatch.setattr(config_effective, "load_user_config_effective", lambda **kwargs: {"sessions": {"auto_prune": True}})
+    monkeypatch.setattr(hermes_state_dbfile, "collect_state_db_stats", lambda path: _base_stats(
+        logical_size_bytes=doctor_state.STATE_DB_SIZE_WARN_BYTES + 1, fts_rebuild_pending=True))
+    monkeypatch.setattr(hermes_state_dbfile, "count_db_holders", lambda path: 0)
+    monkeypatch.setattr(doctor_state, "host_gateway_note", lambda: "")
+    issues = []
+    doctor_state._state_db_stats(issues, tmp_path / "state.db")
+    assert len(issues) == 1
+    assert "already enabled" in issues[0]
+    assert "enable sessions.auto_prune" not in issues[0]
+    assert "optimize-storage" in issues[0]
+
+
 def test_render_large_db_with_pending_rebuild_suggests_optimize():
     from hermes_cli.doctor_state import STATE_DB_SIZE_WARN_BYTES, _render_state_db_stats
 
